@@ -13,6 +13,7 @@ class EpisodeCatBoostModelTest {
             .put("trees", JSONArray().put(tree))
         val root = JSONObject().put("schemaVersion", "copy_catboost_float_v1")
             .put("modelId", "synthetic").put("trainedThrough", "example")
+            .put("paperOnly", true).put("labelContract", "notification_24h_net_reference_v1")
             .put("roiUncertaintyScale", 0.2)
             .put("traders", JSONArray().put("alice"))
             .put("confidenceReference", JSONArray().put(0.1).put(0.5).put(0.9))
@@ -33,4 +34,20 @@ class EpisodeCatBoostModelTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun invalidInputsFailClosed() = fixture().score("example", 0.0, 100.0).let { Unit }
+    @Test fun bundledPrivateModelMatchesPythonFixtures() {
+        val asset = checkNotNull(javaClass.classLoader?.getResourceAsStream("episode_catboost.bin"))
+            .use { it.readBytes() }
+        val model = EpisodeCatBoostModel.fromGzipBytes(asset)
+        assertEquals("episode_catboost_24h_v1", model.modelId)
+        model.validateParity(1e-10)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun promotionWithoutPaperContractFailsClosed() {
+        val asset = checkNotNull(javaClass.classLoader?.getResourceAsStream("episode_catboost.bin"))
+            .use { it.readBytes() }
+        val json = java.util.zip.GZIPInputStream(asset.inputStream()).bufferedReader().use { it.readText() }
+        EpisodeCatBoostModel.fromJsonText(JSONObject(json).put("paperOnly", false).toString())
+    }
+
 }

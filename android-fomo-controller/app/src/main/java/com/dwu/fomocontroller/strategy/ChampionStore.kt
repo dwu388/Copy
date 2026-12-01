@@ -28,16 +28,8 @@ object ChampionStore {
 
     fun load(context: Context): ActiveChampions {
         val legacy = AdaptiveHybridModel.fromAssets(context).also { it.validateParity() }
-        // The risk ladder is pinned to the existing policy asset.
-        // A privately trained asset may be included in a locally built APK.
-        // Public source builds safely use the legacy forecast until that asset exists.
-        val bundledForecast: ForecastModel = try {
-            EpisodeCatBoostModel.fromGzipBytes(
-                context.assets.open("episode_catboost.bin").use { it.readBytes() }
-            ).also { it.validateParity() }
-        } catch (_: java.io.FileNotFoundException) {
-            legacy
-        }
+        // Production champion remains the vetted legacy forecast.
+        val bundledForecast: ForecastModel = legacy
         val bundledPolicy = PolicyArtifact.bootstrap(
             requireNotNull(legacy.config) { "Bundled generation-0 policy is missing" },
             legacy.trainedThrough
@@ -92,10 +84,10 @@ object ChampionStore {
         val policyBytes = verifiedBytes(directory, policyEntry)
         val decoded = if (isGzip(forecastBytes)) GZIPInputStream(forecastBytes.inputStream())
             .bufferedReader().use { it.readText() } else forecastBytes.toString(Charsets.UTF_8)
-        val forecast: ForecastModel = when (JSONObject(decoded).optString("schemaVersion")) {
-            "copy_catboost_float_v1" -> EpisodeCatBoostModel.fromJsonText(decoded)
-            else -> AdaptiveHybridModel.fromJsonText(decoded)
+        require(JSONObject(decoded).optString("schemaVersion") != "copy_catboost_float_v1") {
+            "Paper-only CatBoost cannot become a production champion"
         }
+        val forecast: ForecastModel = AdaptiveHybridModel.fromJsonText(decoded)
         forecast.validateParity()
         require(forecast.modelId == forecastEntry.getString("modelId")) {
             "Forecast ID does not match manifest"

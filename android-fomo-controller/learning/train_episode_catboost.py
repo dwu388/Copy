@@ -1,17 +1,10 @@
-"""Fit an episode-weighted CatBoost forecast on causally mature raw notifications.
-
-A source sell settles all earlier buys for that trader/ticker in one episode;
-remaining lots expire after 24h using only fresh observed quotes. This is a
-reference-price proxy, not proof of execution or token identity.
-"""
+"""Train episode-weighted CatBoost using main's causal 24h paper labels."""
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import gzip
 import hashlib
 import json
-import math
 from pathlib import Path
 import tempfile
 
@@ -20,58 +13,27 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import roc_auc_score, brier_score_loss
 
-from learning.backtest_trader_guard import read_raw, Quotes
-from learning.trader_guard import HOLD_MS, net_reference
+from learning.policy_labels import build_policy_labels, reference_net_roi
 
 
-def build_episodes(rows):
-    quotes = Quotes()
-    open_lots = defaultdict(list)
-    seen = {}
-    settled = []
-    sweep = rows[0]['captured_time'] + 180_000
+def episode_weights(frame: pd.DataFrame) -> np.ndarray:
+    """Give each shared sell/timeout episode total weight one."""
+    sizes = frame.groupby('episode', dropna=False).episode.transform('size').to_numpy()
+    assert np.all(sizes > 0)
+    return 1 / sizes
 
-    def settle(lots, time, cap, episode):
-        for lot in lots:
-            net = net_reference(lot['source_amount'], lot['market_cap'], cap)
-            settled.append(dict(trader=lot['trader'].casefold(), market_cap=lot['market_cap'],
-                                source_amount=lot['source_amount'], entry=lot['captured_time'],
-                                known=time, episode=episode, net=int(net > 0),
-                                roi=min(3.0, max(-1.0, cap / lot['market_cap'] - 1 if cap else -1.0)),
-                                weight=1 / len(lots)))
 
-    def expire(now):
-        for key, lots in list(open_lots.items()):
-            overdue = [lot for lot in lots if lot['captured_time'] + HOLD_MS < now]
-            if overdue:
-                cap = quotes.get(*key, now)
-                settle(overdue, now, cap, f'{key}|timeout@{now}')
-                open_lots[key] = [lot for lot in lots if lot not in overdue]
-
-    for row in rows:
-        now = row['captured_time']
-        while sweep < now:
-            expire(sweep)
-            sweep += 180_000
-        quotes.add(row)
-        expire(now)
-        if not row['valid']:
-            continue
-        key = row['trader'].casefold(), row['coin'].casefold()
-        fp = (row['action'], *key, row['market_cap'], row['source_amount'])
-        previous = seen.get(fp)
-        if previous is not None and row['post_time'] - previous < 180_000:
-            continue
-        seen[fp] = row['post_time']
-        if row['action'] == 'bought':
-            open_lots[key].append(row)
-        else:
-            lots = [r for r in open_lots[key] if r['captured_time'] < now]
-            open_lots[key] = [r for r in open_lots[key] if r['captured_time'] >= now]
-            if lots:
-                settle(lots, now, row['market_cap'], f'{key}|sell@{now}')
-    # Never synthesize labels for lots whose full horizon has not passed.
-    return pd.DataFrame(settled)
+def training_frame(path: Path) -> pd.DataFrame:
+    labels, _ = build_policy_labels(path)
+    mature = labels.loc[labels.status.eq('RESOLVED')].copy()
+    return pd.DataFrame(dict(trader=mature.trader.str.casefold(),
+        market_cap=mature.entry_market_cap.astype(float),
+        source_amount=mature.source_buy_usd.astype(float),
+        entry=mature.entry_time.astype('int64'),
+        known=mature.label_available_time.astype('int64'),
+        episode=mature.lifecycle_group_id.astype(str),
+        net=(reference_net_roi(mature) > 0).astype(int),
+        roi=mature.realized_source_roi.astype(float).clip(-1, 3)))
 
 
 def features(frame, traders):
@@ -110,11 +72,11 @@ def main():
     test_start = int(pd.Timestamp(args.test_start, tz='UTC').timestamp() * 1000)
     if train_end >= test_start:
         p.error('train-before must precede test-start')
-    rows = read_raw(args.raw)
-    frame = build_episodes(rows)
+    frame = training_frame(args.raw)
+    observation_end = int(pd.read_csv(args.raw, usecols=['captured_time']).captured_time.max())
     train = frame[(frame.entry < train_end) & (frame.known < train_end)]
     val = frame[(frame.entry >= train_end) & (frame.entry < test_start) & (frame.known < test_start)]
-    test = frame[(frame.entry >= test_start) & (frame.entry + HOLD_MS < rows[-1]['captured_time'])]
+    test = frame[(frame.entry >= test_start) & (frame.entry + 86_400_000 < observation_end)]
     if min(map(len, [train, val, test])) < 30:
         p.error('chronological train/validation/test each need at least 30 mature lots')
     traders = sorted(train.trader.unique())
@@ -122,26 +84,30 @@ def main():
     common = dict(iterations=300, depth=5, learning_rate=0.04, l2_leaf_reg=8,
                   random_seed=2026, thread_count=2, verbose=False, allow_writing_files=False)
     classifier = CatBoostClassifier(loss_function='Logloss', **common)
-    classifier.fit(xt, train.net, sample_weight=train.weight.to_numpy())
+    classifier.fit(xt, train.net, sample_weight=episode_weights(train))
     regressor = CatBoostRegressor(loss_function='RMSE', **common)
-    regressor.fit(xt, train.roi, sample_weight=train.weight.to_numpy())
+    regressor.fit(xt, train.roi, sample_weight=episode_weights(train))
     pv, pe = classifier.predict_proba(xv)[:, 1], classifier.predict_proba(xe)[:, 1]
     rv, re = regressor.predict(xv), regressor.predict(xe)
     reference = sorted(map(float, pv))
     # Validation supplies the rank distribution and the conservative ROI error.
     uncertainty = float(np.median(np.abs(rv - val.roi)))
-    fixtures = []
-    for part, x in [(train.head(3), xt[:3]), (val.head(3), xv[:3]), (test.head(3), xe[:3])]:
-        pp = classifier.predict_proba(x)[:, 1]
-        rr = regressor.predict(x)
-        for (_, item), prob, roi in zip(part.iterrows(), pp, rr):
-            fixtures.append(dict(trader=item.trader, marketCap=float(item.market_cap),
-                                 sourceBuyUsd=float(item.source_amount), probability=float(prob),
-                                 predictedRoi=float(roi),
-                                 confidenceRank=float(np.searchsorted(reference, prob, side='right') / len(reference))))
-    payload = dict(schemaVersion='copy_catboost_float_v1', modelId='episode_catboost_local_v1',
+    # Cross-language parity uses artificial feature combinations, never raw rows.
+    examples = pd.DataFrame(dict(trader=[traders[0], traders[len(traders)//2], 'unseen-trader'],
+        market_cap=[25_000.0, 75_000.0, 220_000.0],
+        source_amount=[200.0, 1_000.0, 5_000.0]))
+    xp = features(examples, traders)
+    pp = classifier.predict_proba(xp)[:, 1]
+    rr = regressor.predict(xp)
+    fixtures = [dict(trader=row.trader, marketCap=float(row.market_cap),
+        sourceBuyUsd=float(row.source_amount), probability=float(prob),
+        predictedRoi=float(roi),
+        confidenceRank=float(np.searchsorted(reference, prob, side='right') / len(reference)))
+        for row, prob, roi in zip(examples.itertuples(index=False), pp, rr)]
+    payload = dict(schemaVersion='copy_catboost_float_v1', modelId='episode_catboost_24h_v1',
                    trainedThrough=pd.to_datetime(train.known.max(), unit='ms', utc=True).isoformat(),
-                   matchingRule='first_source_sell_or_24h_timeout_episode',
+                   matchingRule='notification_24h_net_reference_v1',
+                   labelContract='notification_24h_net_reference_v1', paperOnly=True,
                    roiUncertaintyScale=uncertainty, traders=traders,
                    confidenceReference=reference, classifier=compact(classifier),
                    regressor=compact(regressor), fixtures=fixtures)

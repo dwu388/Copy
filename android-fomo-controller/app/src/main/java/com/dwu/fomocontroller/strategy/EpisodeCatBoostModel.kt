@@ -83,6 +83,10 @@ class EpisodeCatBoostModel private constructor(private val json: JSONObject) : F
         fun fromJsonText(text: String): EpisodeCatBoostModel {
             val json = JSONObject(text)
             require(json.getString("schemaVersion") == "copy_catboost_float_v1")
+            require(json.getBoolean("paperOnly") &&
+                json.getString("labelContract") == "notification_24h_net_reference_v1") {
+                "Only causal 24-hour paper forecasts are supported"
+            }
             return EpisodeCatBoostModel(json)
         }
         fun fromGzipBytes(bytes: ByteArray) = fromJsonText(

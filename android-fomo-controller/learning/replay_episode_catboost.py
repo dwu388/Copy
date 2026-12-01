@@ -17,6 +17,9 @@ def main():
     p.add_argument('catboost_artifact', type=Path)
     p.add_argument('--start', required=True)
     p.add_argument('--max-market-cap', type=float)
+    p.add_argument('--min-source', type=float, default=1000)
+    p.add_argument('--loss-limit', type=float, default=.20)
+    p.add_argument('--strict-margin', action='store_true')
     args = p.parse_args()
     from learning.backtest_trader_guard import score_buys
     rows = read_raw(args.raw)
@@ -49,8 +52,10 @@ def main():
                                            ('episode_catboost', scores, cat['roiUncertaintyScale'])]:
         # Only the forecast changes. Policy, 1:20 ladder, WARN semantics and fees stay fixed.
         payload = dict(config=legacy['config'], roiUncertaintyScale=uncertainty)
-        result, ledger, _ = simulate(rows, payload, prediction, start, 'WARN', .5, max_cap=args.max_market_cap)
-        off, off_ledger, _ = simulate(rows, payload, prediction, start, 'OFF', .5, max_cap=args.max_market_cap)
+        result, ledger, _ = simulate(rows, payload, prediction, start, 'WARN', .5, max_cap=args.max_market_cap,
+            min_source=args.min_source, strict_margin=args.strict_margin, loss_limit=args.loss_limit)
+        off, off_ledger, _ = simulate(rows, payload, prediction, start, 'OFF', .5, max_cap=args.max_market_cap,
+            min_source=args.min_source, strict_margin=args.strict_margin, loss_limit=args.loss_limit)
         assert ledger == off_ledger and result['final_cash'] == off['final_cash']
         report[name] = result
     print(json.dumps(report, indent=2, default=str))

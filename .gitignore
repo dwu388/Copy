@@ -6,5 +6,3 @@ android-fomo-controller/local_learning_state/
 android-fomo-controller/.learning-venv/
 __pycache__/
 *.pyc
-# Private models trained from notification exports; package locally into a test APK.
-android-fomo-controller/app/src/main/assets/episode_catboost.bin
