@@ -185,6 +185,16 @@ Or use GitHub's Download ZIP option while viewing the \`feature/android-fomo-con
 
 On some Android versions a sideloaded app's accessibility toggle can be blocked by "Restricted settings". If that happens, open the app's Android App Info screen, allow restricted settings, then return to Accessibility.
 
+## Episode CatBoost paper trial
+
+A locally built APK can bundle a private episode-weighted CatBoost forecast. The Adaptive
+Hybrid v2 risk ladder and paper expiry remain in force, with buys restricted
+to entry market caps strictly below $50k. The trader-performance check
+defaults to WARN and does not block entries. Public source builds use the
+legacy forecast until the private asset is generated locally. See
+[episode training and held-out replay](docs/EPISODE_CATBOOST.md) for the
+assumptions, results, and fresh-account setup.
+
 ## Adaptive Hybrid v2 defaults
 
 The embedded model is the selected `mild` v2 bundle trained through

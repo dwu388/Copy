@@ -8,7 +8,7 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 data class ActiveChampions(
-    val forecast: AdaptiveHybridModel,
+    val forecast: ForecastModel,
     val policy: PolicyArtifact,
     val source: String
 )
@@ -27,10 +27,20 @@ object ChampionStore {
     private const val MANIFEST_SCHEMA = "copy_champion_manifest_v1"
 
     fun load(context: Context): ActiveChampions {
-        val bundledForecast = AdaptiveHybridModel.fromAssets(context).also { it.validateParity() }
+        val legacy = AdaptiveHybridModel.fromAssets(context).also { it.validateParity() }
+        // The risk ladder is pinned to the existing policy asset.
+        // A privately trained asset may be included in a locally built APK.
+        // Public source builds safely use the legacy forecast until that asset exists.
+        val bundledForecast: ForecastModel = try {
+            EpisodeCatBoostModel.fromGzipBytes(
+                context.assets.open("episode_catboost.bin").use { it.readBytes() }
+            ).also { it.validateParity() }
+        } catch (_: java.io.FileNotFoundException) {
+            legacy
+        }
         val bundledPolicy = PolicyArtifact.bootstrap(
-            requireNotNull(bundledForecast.config) { "Bundled generation-0 policy is missing" },
-            bundledForecast.trainedThrough
+            requireNotNull(legacy.config) { "Bundled generation-0 policy is missing" },
+            legacy.trainedThrough
         )
         val root = File(context.filesDir, "models").apply { mkdirs() }
         promoteStaged(root)
@@ -80,10 +90,11 @@ object ChampionStore {
         val policyEntry = manifest.getJSONObject("policy")
         val forecastBytes = verifiedBytes(directory, forecastEntry)
         val policyBytes = verifiedBytes(directory, policyEntry)
-        val forecast = if (isGzip(forecastBytes)) {
-            AdaptiveHybridModel.fromGzipBytes(forecastBytes)
-        } else {
-            AdaptiveHybridModel.fromJsonText(forecastBytes.toString(Charsets.UTF_8))
+        val decoded = if (isGzip(forecastBytes)) GZIPInputStream(forecastBytes.inputStream())
+            .bufferedReader().use { it.readText() } else forecastBytes.toString(Charsets.UTF_8)
+        val forecast: ForecastModel = when (JSONObject(decoded).optString("schemaVersion")) {
+            "copy_catboost_float_v1" -> EpisodeCatBoostModel.fromJsonText(decoded)
+            else -> AdaptiveHybridModel.fromJsonText(decoded)
         }
         forecast.validateParity()
         require(forecast.modelId == forecastEntry.getString("modelId")) {

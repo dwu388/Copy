@@ -25,7 +25,7 @@ data class AndroidStrategyDecision(
     val traderGuard: TraderGuardAssessment? = null
 ) {
     fun auditSummary(): String = buildString {
-        append("Adaptive Hybrid v2: ")
+        append("Episode CatBoost + Adaptive Hybrid v2 ladder: ")
         append(reason)
         append("; mode=")
         append(mode)
@@ -45,7 +45,7 @@ data class AndroidStrategyDecision(
 object AdaptiveHybridEngine {
     private const val DEDUPE_WINDOW_MS = 3 * 60_000L
 
-    private lateinit var model: AdaptiveHybridModel
+    private lateinit var model: ForecastModel
     private lateinit var policyArtifact: PolicyArtifact
     private lateinit var championSource: String
     private lateinit var db: StrategyDatabase
@@ -125,6 +125,13 @@ object AdaptiveHybridEngine {
                 db.saveState(sql, state)
                 return@transaction skipAndRecord(sql, key, "bought", "EXCLUDED_TRADER", trader, token,
                     marketCap, sourceAmount, nowMs, score, state.mode, guard)
+            }
+            // The selected entry scope is strictly below $50k. All source buys
+            // still update trader history and the learning audit above.
+            if (marketCap >= 50_000.0) {
+                db.saveState(sql, state)
+                return@transaction skipAndRecord(sql, key, "bought", "MARKET_CAP_50K_SCOPE",
+                    trader, token, marketCap, sourceAmount, nowMs, score, state.mode, guard)
             }
             if (score.confidenceRank >= config.baseConfidenceThreshold) {
                 db.addShadowLot(sql, key, trader, token, marketCap, score.predictedRoi,
