@@ -2,7 +2,11 @@
 
 Prototype Android companion app for running the Fomo notification workflow mostly inside an Android emulator.
 
-Version 0.5.0 integrates corrected causal 24-hour training, a locally built calibrated
+Version 0.6.0 includes an optional bundled CATBOOST paper forecast alongside the
+integrated controls from version 0.5.0. See [EPISODE_CATBOOST.md](docs/EPISODE_CATBOOST.md)
+for the ready-to-build APK, paper-session reset and limitations.
+
+Version 0.5.0 integrated corrected causal 24-hour training, a locally built calibrated
 **paper-only** model, explicit MODEL / RULE_ONLY selection, hard entry limits,
 a conservative forecast-versus-cost gate and a latched entry-loss pause.
 The paper preset is **market cap < $50,000**, source purchase >= $1,000,
@@ -199,6 +203,13 @@ Or use GitHub's Download ZIP option while viewing the \`feature/android-fomo-con
 12. Switch to **DRY_RUN**. A qualifying notification should open its exact Fomo destination and stop after verifying the expected coin.
 
 On some Android versions a sideloaded app's accessibility toggle can be blocked by "Restricted settings". If that happens, open the app's Android App Info screen, allow restricted settings, then return to Accessibility.
+
+## Episode CatBoost paper trial
+
+The bundled episode-weighted CatBoost forecast is selected by the paper preset.
+It uses Adaptive Hybrid v2 sizing and risk limits with the merged paper safety
+controls. See [EPISODE_CATBOOST.md](docs/EPISODE_CATBOOST.md) for installation,
+model validation and limits. Existing LEGACY and CORRECTED comparisons remain.
 
 ## Adaptive Hybrid v2 defaults
 

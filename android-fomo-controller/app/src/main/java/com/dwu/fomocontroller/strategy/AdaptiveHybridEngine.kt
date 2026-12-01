@@ -25,7 +25,7 @@ data class AndroidStrategyDecision(
     val traderGuard: TraderGuardAssessment? = null
 ) {
     fun auditSummary(): String = buildString {
-        append("Adaptive Hybrid v2: ")
+        append("Adaptive strategy: ")
         append(reason)
         append("; mode=")
         append(mode)
@@ -45,13 +45,24 @@ data class AndroidStrategyDecision(
 object AdaptiveHybridEngine {
     private const val DEDUPE_WINDOW_MS = 3 * 60_000L
 
-    private lateinit var baseModel: AdaptiveHybridModel
+    private lateinit var baseModel: ForecastModel
     private lateinit var basePolicy: PolicyArtifact
     private var paperModel: AdaptiveHybridModel? = null
     private var paperPolicy: PolicyArtifact? = null
+    private var catBoostModel: EpisodeCatBoostModel? = null
+    private lateinit var catBoostPolicy: PolicyArtifact
     private val paperSelected: Boolean get() = prefs.mode == ControllerMode.DRY_RUN && prefs.paperForecast == PaperForecast.CORRECTED
-    private val model: AdaptiveHybridModel get() = if (paperSelected) paperModel ?: baseModel else baseModel
-    private val policyArtifact: PolicyArtifact get() = if (paperSelected) paperPolicy ?: basePolicy else basePolicy
+    private val catSelected: Boolean get() = prefs.mode == ControllerMode.DRY_RUN && prefs.paperForecast == PaperForecast.CATBOOST
+    private val model: ForecastModel get() = when {
+        catSelected -> catBoostModel ?: baseModel
+        paperSelected -> paperModel ?: baseModel
+        else -> baseModel
+    }
+    private val policyArtifact: PolicyArtifact get() = when {
+        catSelected -> catBoostPolicy
+        paperSelected -> paperPolicy ?: basePolicy
+        else -> basePolicy
+    }
     private lateinit var championSource: String
     private lateinit var db: StrategyDatabase
     private lateinit var prefs: AppPreferences
@@ -70,6 +81,9 @@ object AdaptiveHybridEngine {
         baseModel = champions.forecast
         basePolicy = champions.policy
         championSource = champions.source
+        val bundledV2 = AdaptiveHybridModel.fromAssets(app).also { it.validateParity() }
+        catBoostPolicy = PolicyArtifact.bootstrap(requireNotNull(bundledV2.config), bundledV2.trainedThrough)
+            .copy(policyModelId = "adaptive_hybrid_v2:catboost_paper")
         db = StrategyDatabase(app)
         prefs = AppPreferences(app)
         runCatching {
@@ -82,6 +96,11 @@ object AdaptiveHybridEngine {
             paperPolicy = PolicyArtifact.bootstrap(requireNotNull(it.config), it.trainedThrough)
                 .copy(policyModelId = "paper_mild_v1")
         }.onFailure { Log.e("AdaptiveHybridEngine", "Corrected paper model unavailable; MODEL paper entries will be blocked", it) }
+        runCatching {
+            EpisodeCatBoostModel.fromGzipBytes(app.assets.open("episode_catboost.bin").use { it.readBytes() })
+                .also { it.validateParity() }
+        }.onSuccess { catBoostModel = it }
+            .onFailure { Log.e("AdaptiveHybridEngine", "Episode CatBoost paper model unavailable; its entries will be blocked", it) }
         rawDb = EventDatabase(app)
         traderDb = TraderGuardDatabase(app)
         db.transaction(db::cancelOrphanedPlanned)
@@ -142,6 +161,7 @@ object AdaptiveHybridEngine {
             val entryReason = EntrySafety.entryReason(marketCap, sourceAmount, prefs.entryMaxCap, prefs.entryMinSource)
                 ?: (if (!useForecast && prefs.mode != ControllerMode.DRY_RUN) "RULE_ONLY_PAPER_ONLY" else null)
                 ?: (if (useForecast && paperSelected && paperModel == null) "PAPER_MODEL_UNAVAILABLE" else null)
+                ?: (if (useForecast && catSelected && catBoostModel == null) "CATBOOST_MODEL_UNAVAILABLE" else null)
             if (entryReason != null) {
                 db.saveState(sql, state)
                 return@transaction skipAndRecord(sql, key, "bought", entryReason, trader, token,
@@ -362,8 +382,12 @@ object AdaptiveHybridEngine {
     fun startNewPaperSession() {
         ensureInitialized()
         require(prefs.mode != ControllerMode.PREPARE) { "Switch to OBSERVE and resolve prepared trades first." }
-        if (prefs.paperForecast == PaperForecast.CORRECTED && prefs.entryStyle == EntryStyle.MODEL)
-            require(paperModel != null) { "Corrected paper model is unavailable. Build it locally before packaging the APK, or select LEGACY / RULE_ONLY for a separate paper comparison." }
+        if (prefs.entryStyle == EntryStyle.MODEL) {
+            if (prefs.paperForecast == PaperForecast.CORRECTED)
+                require(paperModel != null) { "Corrected paper model is unavailable. Build it locally before packaging the APK, or select LEGACY / RULE_ONLY." }
+            if (prefs.paperForecast == PaperForecast.CATBOOST)
+                require(catBoostModel != null) { "Episode CatBoost model is missing or invalid in this APK." }
+        }
         db.transaction { sql ->
             val now = System.currentTimeMillis()
             db.startPaperSession(sql, now, "style=${prefs.entryStyle}; forecast=${prefs.paperForecast}; MC<${prefs.entryMaxCap}; source>=${prefs.entryMinSource}")
@@ -465,7 +489,11 @@ object AdaptiveHybridEngine {
     fun modelDescription(): String {
         ensureInitialized()
         return "${model.modelId} + ${policyArtifact.policyModelId} " +
-            "[${if (paperSelected) if (paperModel == null) "PAPER MODEL UNAVAILABLE" else "PAPER EXPERIMENT" else championSource}], trained through ${model.trainedThrough}"
+            "[${when {
+                catSelected -> if (catBoostModel == null) "CATBOOST MODEL UNAVAILABLE" else "CATBOOST PAPER EXPERIMENT"
+                paperSelected -> if (paperModel == null) "PAPER MODEL UNAVAILABLE" else "CORRECTED PAPER EXPERIMENT"
+                else -> championSource
+            }}], trained through ${model.trainedThrough}"
     }
 
     private fun executePlan(key: String, finalStatus: String): String {

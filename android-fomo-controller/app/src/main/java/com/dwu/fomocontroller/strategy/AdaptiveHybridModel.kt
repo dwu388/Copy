@@ -30,12 +30,12 @@ data class ModelParityFixture(
 class AdaptiveHybridModel private constructor(
     val version: String,
     val schemaVersion: String,
-    val modelId: String,
+    override val modelId: String,
     val parentModelId: String?,
-    val trainedThrough: String,
+    override val trainedThrough: String,
     val matchingRule: String,
     val labelContract: String,
-    val roiUncertaintyScale: Double,
+    override val roiUncertaintyScale: Double,
     /** Legacy generation-0 bootstrap only. Active policy is loaded separately. */
     val config: StrategyConfig?,
     private val excludedTraders: Set<String>,
@@ -45,8 +45,8 @@ class AdaptiveHybridModel private constructor(
     private val recentAdapter: RecentAdapter?,
     private val calibration: Pair<Double, Double>?,
     val parityFixtures: List<ModelParityFixture>
-) {
-    fun score(trader: String, marketCap: Double, sourceBuyUsd: Double): HybridScore {
+) : ForecastModel {
+    override fun score(trader: String, marketCap: Double, sourceBuyUsd: Double): HybridScore {
         require(marketCap.isFinite() && marketCap > 0.0) { "marketCap must be positive and finite" }
         require(sourceBuyUsd.isFinite() && sourceBuyUsd > 0.0) { "sourceBuyUsd must be positive and finite" }
         if (trader.lowercase(Locale.ROOT) in excludedTraders) {
@@ -144,7 +144,7 @@ class AdaptiveHybridModel private constructor(
         val regressor: Ensemble
     )
 
-    fun validateParity(tolerance: Double = 1e-10) {
+    override fun validateParity(tolerance: Double) {
         require(modelId.isNotBlank()) { "Forecast modelId is blank" }
         require(parityFixtures.isNotEmpty()) { "Forecast parity fixtures are empty" }
         require(confidenceReference.isNotEmpty()) { "Confidence reference is empty" }

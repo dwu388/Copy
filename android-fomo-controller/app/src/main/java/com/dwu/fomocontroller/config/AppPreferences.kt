@@ -66,7 +66,7 @@ class AppPreferences(context: Context) {
         get() = EntryStyle.entries.firstOrNull { it.name == prefs.getString("entryStyle", "MODEL") } ?: EntryStyle.MODEL
         set(value) = prefs.edit().putString("entryStyle", value.name).apply()
     var paperForecast: PaperForecast
-        get() = PaperForecast.entries.firstOrNull { it.name == prefs.getString("paperForecast", "CORRECTED") } ?: PaperForecast.CORRECTED
+        get() = PaperForecast.entries.firstOrNull { it.name == prefs.getString("paperForecast", "CATBOOST") } ?: PaperForecast.CORRECTED
         set(value) = prefs.edit().putString("paperForecast", value.name).apply()
     var lossPauseFraction: Double
         get() = prefs.getString("lossPauseFraction", "0.20")?.toDoubleOrNull()

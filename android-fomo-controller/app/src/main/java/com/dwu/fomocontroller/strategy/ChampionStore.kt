@@ -8,7 +8,7 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
 data class ActiveChampions(
-    val forecast: AdaptiveHybridModel,
+    val forecast: ForecastModel,
     val policy: PolicyArtifact,
     val source: String
 )
@@ -27,10 +27,12 @@ object ChampionStore {
     private const val MANIFEST_SCHEMA = "copy_champion_manifest_v1"
 
     fun load(context: Context): ActiveChampions {
-        val bundledForecast = AdaptiveHybridModel.fromAssets(context).also { it.validateParity() }
+        val legacy = AdaptiveHybridModel.fromAssets(context).also { it.validateParity() }
+        // Production champion remains the vetted legacy forecast.
+        val bundledForecast: ForecastModel = legacy
         val bundledPolicy = PolicyArtifact.bootstrap(
-            requireNotNull(bundledForecast.config) { "Bundled generation-0 policy is missing" },
-            bundledForecast.trainedThrough
+            requireNotNull(legacy.config) { "Bundled generation-0 policy is missing" },
+            legacy.trainedThrough
         )
         val root = File(context.filesDir, "models").apply { mkdirs() }
         promoteStaged(root)
@@ -80,11 +82,12 @@ object ChampionStore {
         val policyEntry = manifest.getJSONObject("policy")
         val forecastBytes = verifiedBytes(directory, forecastEntry)
         val policyBytes = verifiedBytes(directory, policyEntry)
-        val forecast = if (isGzip(forecastBytes)) {
-            AdaptiveHybridModel.fromGzipBytes(forecastBytes)
-        } else {
-            AdaptiveHybridModel.fromJsonText(forecastBytes.toString(Charsets.UTF_8))
+        val decoded = if (isGzip(forecastBytes)) GZIPInputStream(forecastBytes.inputStream())
+            .bufferedReader().use { it.readText() } else forecastBytes.toString(Charsets.UTF_8)
+        require(JSONObject(decoded).optString("schemaVersion") != "copy_catboost_float_v1") {
+            "Paper-only CatBoost cannot become a production champion"
         }
+        val forecast: ForecastModel = AdaptiveHybridModel.fromJsonText(decoded)
         forecast.validateParity()
         require(forecast.modelId == forecastEntry.getString("modelId")) {
             "Forecast ID does not match manifest"

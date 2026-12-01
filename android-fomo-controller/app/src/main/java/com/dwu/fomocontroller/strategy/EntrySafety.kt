@@ -3,7 +3,7 @@ package com.dwu.fomocontroller.strategy
 import kotlin.math.max
 
 enum class EntryStyle { MODEL, RULE_ONLY }
-enum class PaperForecast { CORRECTED, LEGACY }
+enum class PaperForecast { CATBOOST, CORRECTED, LEGACY }
 
 data class CircuitState(val peak: Double, val equity: Double, val paused: Boolean) {
     val drawdown: Double get() = if (peak > 0) max(0.0, 1 - equity / peak) else 0.0

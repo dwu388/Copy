@@ -101,7 +101,7 @@ class MainActivity : Activity() {
         }
         root.addView(modeSpinner)
 
-        root.addView(label("Adaptive Hybrid v2 fee schedule"))
+        root.addView(label("Adaptive Hybrid v2 risk ladder fees"))
         feeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity,
@@ -120,7 +120,7 @@ class MainActivity : Activity() {
         root.addView(label("DRY_RUN forecast"))
         paperForecastSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("CORRECTED — calibrated 24h paper experiment", "LEGACY — bundled/active champion comparison"))
+                listOf("CATBOOST — episode-weighted paper forecast", "CORRECTED — calibrated 24h paper experiment", "LEGACY — bundled/active champion comparison"))
         }
         root.addView(paperForecastSpinner)
         entryCapInput = numberInput()
@@ -142,7 +142,7 @@ class MainActivity : Activity() {
                     prefs.mode = ControllerMode.OBSERVE
                     AutomationCoordinator.pauseAndClearQueue()
                     prefs.entryStyle = EntryStyle.MODEL
-                    prefs.paperForecast = PaperForecast.CORRECTED
+                    prefs.paperForecast = PaperForecast.CATBOOST
                     prefs.entryMaxCap = 50000.0
                     prefs.entryMinSource = 1000.0
                     prefs.lossPauseFraction = .20
